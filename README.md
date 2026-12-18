@@ -56,10 +56,43 @@ docker run --rm --entrypoint id shipfast-frontend:local
 
 Reduction = (before − after) / before × 100. Measure cold and source-only rebuild durations using `Measure-Command { docker build -t shipfast-frontend:local ./frontend }`.
 
-Cold build: TODO. Source-only rebuild: TODO.
+### Question 1.1 — Why Multi-Stage Builds?
 
-### Question 1.1 — Why multi-stage builds?
-Multi-stage builds separate build-time dependencies from runtime requirements. The frontend final image contains compiled assets and Nginx rather than the Vite toolchain. The backend copies production dependencies from a separate stage, leaving installation cache behind. The measured backend size changed from TODO to TODO, and frontend size from TODO to TODO. These figures demonstrate the actual benefit for each image.
+Although a single-stage Docker build can run an application successfully, it may include unnecessary build tools, development dependencies, source files and installation caches in the final production image. This can increase image size, storage consumption, deployment time and security risks.
+
+In the ShipFast project, I used multi-stage Docker builds to separate the build environment from the runtime environment.
+
+For the frontend, the first stage uses Node.js and Vite to compile the application. The second stage uses unprivileged Nginx and copies only the compiled static files. Therefore, Node.js, npm, Vite and development dependencies from the build stage are not required in the final frontend image.
+
+For the backend, a separate dependency stage installs production dependencies. The runtime stage copies only the required application files and production dependencies, leaving the dependency installation cache behind. The backend runs as a non-root user.
+
+**Image Size Comparison:**
+
+| Application | Single-Stage Image | Multi-Stage Image | Size Reduction |
+|---|---|---|---|
+| Backend | 65.1 MB | 62.4 MB | 4.14% |
+| Frontend | 87.4 MB | 21 MB | 75.97% |
+
+**Advantages of multi-stage builds:**
+
+- Smaller production Docker images when unnecessary layers and dependencies are excluded.
+- Reduced security attack surface.
+- Lower storage and network bandwidth consumption.
+- Potentially faster image uploads, downloads and deployments.
+- Clear separation between build and runtime environments.
+- Easier maintenance of production images.
+
+Docker layer caching also improves rebuild performance because dependency installation layers can be reused when only application source code changes.
+
+**Conclusion:**
+
+Multi-stage builds are not unnecessary complexity. They provide a practical way to create smaller, cleaner and more secure production images. The measured image sizes demonstrate the actual benefits of this approach in the ShipFast project.
+
+**Practical Evidence:**
+
+![Docker image size comparison](screenshot/docker_image.png)
+
+
 
 **Remaining verification:** The starter backend Node Alpine image still includes npm and the starter uses npm install without a committed lockfile. Generate lockfiles, use npm ci and consider a runtime without npm. Audit final images for build tools and secrets before claiming strict compliance.
 
@@ -136,11 +169,11 @@ Measure a source-only change without caching, populate the cache, then measure a
 
 | Measurement | Actual duration |
 |---|---:|
-| Before optimization | TODO |
-| Cache population run | TODO |
-| After optimization (warm cache) | TODO |
-| Time saved | TODO |
-| Percentage reduction | TODO |
+| Before optimization | 63s |
+| Cache population run | 34s |
+| After optimization (warm cache) | 48s |
+| Time saved | 15s |
+| Percentage reduction | 23.8% |
 
 Time saved = before − after. Percentage reduction = (before − after) / before × 100. Use seconds for both durations. Report actual results even if caching does not improve total time.
 
