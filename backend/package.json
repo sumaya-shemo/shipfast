@@ -1,0 +1,15 @@
+{
+  "name": "shipfast-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ShipFast API",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}

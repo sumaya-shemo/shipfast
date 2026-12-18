@@ -1,0 +1,80 @@
+name: ShipFast CI and CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_tag:
+        description: "Existing Docker Hub commit tag to deploy (rollback/redeploy)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_TAG: ${{ github.event.inputs.deploy_tag || github.sha }}
+
+jobs:
+  build-and-push:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/shipfast-backend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/shipfast-backend:latest
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build and push frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/shipfast-frontend:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/shipfast-frontend:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    needs: build-and-push
+    if: |
+      always() &&
+      (needs.build-and-push.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.deploy_tag != ''))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy on EC2 and verify health
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          NEW_IMAGE_TAG: ${{ env.IMAGE_TAG }}
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+          envs: NEW_IMAGE_TAG,DOCKERHUB_USER
+          script: |
+            cd /opt/shipfast
+            export NEW_IMAGE_TAG="$NEW_IMAGE_TAG"
+            export DOCKERHUB_USER="$DOCKERHUB_USER"
+            bash scripts/deploy.sh
