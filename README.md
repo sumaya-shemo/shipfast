@@ -1,255 +1,222 @@
-# ShipFast – Docker, CI/CD and AWS EC2
+# ShipFast — Docker and CI/CD Assignment
 
-A learning-ready shipment dashboard demonstrating a frontend, Node.js API and PostgreSQL database, containerized with Docker Compose and built/deployed with GitHub Actions.
+ShipFast is a shipment management demo using Vite, Nginx, Node.js/Express and PostgreSQL.
 
 ## Architecture
-
-```text
-Developer push to main
-        |
-        v
-GitHub Actions CI (Buildx + cache)
-        |                         |
-        v                         v
-Docker Hub backend:<commit-sha>   Docker Hub frontend:<commit-sha>
-        \                         /
-         \                       /
-          v                     v
-           GitHub Actions CD (only after CI succeeds)
-                         |
-                         v SSH
-                    AWS EC2
-              docker compose pull
-              docker compose up
-                         |
-            +------------+------------+
-            |            |            |
-         Nginx UI     Node API     PostgreSQL
-         port 80      private       private
-                         |
-                  persistent volume
+```mermaid
+flowchart TD
+ A[Push to main] --> B[GitHub Actions CI]
+ B --> C[Build and tag both images with commit SHA]
+ C --> D[Docker Hub]
+ D --> E[CD on EC2 - planned]
+ E --> F[Docker Compose]
+ F --> G[Frontend Nginx]
+ F --> H[Backend Express]
+ F --> I[PostgreSQL]
+ G -->|app network| H
+ H -->|private data network| I
+ I --> J[(Persistent volume)]
 ```
 
-## Requirements
-
-- Docker Desktop with Compose v2 (Windows/macOS/Linux)
-- Git
-- Docker Hub account
-- GitHub repository
-- For CD: an Ubuntu EC2 VM with Docker Engine and Compose plugin
-
-## 1. Run locally on Windows
-
-Open PowerShell in the repository root.
-
+## Local setup — Windows
+Start Docker Desktop, open the project in VS Code, and run:
 ```powershell
 Copy-Item .env.example .env
 ```
+Set a unique password in `.env`. Never commit it. If port 80 is unavailable, use the following frontend port mapping in Compose:
+```yaml
+ports:
+  - "${FRONTEND_PORT:-80}:8080"
+```
+Set `FRONTEND_PORT=8080` in local `.env`.
+```powershell
+docker compose up -d --build --wait
+docker compose ps
+```
+Open http://localhost:8080.
 
-Edit `.env` and replace `POSTGRES_PASSWORD` with a long, unique local password. Do not commit `.env`.
+### Evidence — Task 1
+**ShipFast Local host**
+![Localhost](screenshot/LocalHost.png)
 
-Build and start:
+
+
+## Task 1 — Containerize the application
+The backend uses a dependency stage and Node Alpine runtime with production dependencies. The frontend uses Vite to compile static assets and unprivileged Nginx to serve them. Dependency manifests are copied before source code to enable layer caching. Both application runtime users are non-root. Docker ignore files exclude local secrets and development artifacts.
 
 ```powershell
-docker compose up -d --build
-docker compose ps
-docker compose logs -f
+docker build -f backend/Dockerfile.single-stage -t shipfast-backend:single ./backend
+docker build -f frontend/Dockerfile.single-stage -t shipfast-frontend:single ./frontend
+docker build -t shipfast-backend:local ./backend
+docker build -t shipfast-frontend:local ./frontend
+docker images
+docker run --rm --entrypoint id shipfast-backend:local
+docker run --rm --entrypoint id shipfast-frontend:local
 ```
 
-Open http://localhost in a browser. Create a shipment to verify that the API writes to PostgreSQL.
+Reduction = (before − after) / before × 100. Measure cold and source-only rebuild durations using `Measure-Command { docker build -t shipfast-frontend:local ./frontend }`.
 
-Useful checks:
+Cold build: TODO. Source-only rebuild: TODO.
+
+### Question 1.1 — Why multi-stage builds?
+Multi-stage builds separate build-time dependencies from runtime requirements. The frontend final image contains compiled assets and Nginx rather than the Vite toolchain. The backend copies production dependencies from a separate stage, leaving installation cache behind. The measured backend size changed from TODO to TODO, and frontend size from TODO to TODO. These figures demonstrate the actual benefit for each image.
+
+**Remaining verification:** The starter backend Node Alpine image still includes npm and the starter uses npm install without a committed lockfile. Generate lockfiles, use npm ci and consider a runtime without npm. Audit final images for build tools and secrets before claiming strict compliance.
+
+
+
+## Docker Compose
+The stack contains frontend, backend and PostgreSQL. Only frontend publishes a host port. PostgreSQL uses an internal network and named volume. Backend waits for database health and checks connectivity before listening. All services have health checks. Credentials come from the ignored `.env` file.
 
 ```powershell
+docker compose up -d --build --wait
 docker compose ps
-docker compose logs backend
 docker compose exec db psql -U shipfast -d shipfast -c "SELECT * FROM shipments;"
-docker images
-docker stats --no-stream
 ```
 
-Stop without deleting database data:
+### Question 2.1 — What happens with down -v?
+Create three sample shipments in a disposable local database. Run `docker compose down` followed by `docker compose up -d --wait` and verify records. Then run `docker compose down -v` followed by `docker compose up -d --wait` and verify again. Warning: the second test deletes database data.
 
-```powershell
-docker compose down
-docker compose up -d
-```
+| Test | Actual record count |
+|---|---:|
+| Before stopping | TODO |
+| After normal down/up | TODO |
+| After down -v/up | TODO |
 
-Delete the database volume (DESTRUCTIVE; resets data):
+Expected result: Normal down preserves the named volume. The -v flag removes the Compose-managed PostgreSQL volume, deleting its stored data. PostgreSQL initializes a fresh database on startup. In production this could destroy shipment and customer records. Normal deployments must preserve volumes, and backups with tested restores are essential.
 
-```powershell
-docker compose down -v
-docker compose up -d
-```
+### Evidence — Task 2
+**Healthy services**
 
-## 2. Task 1 – Dockerfiles and image size
+![Compose health](screenshot/compose-healthy.png)
 
-- Backend uses a dependency stage and a clean Node runtime stage.
-- Frontend uses a Node/Vite build stage and an unprivileged Nginx runtime stage.
-- Both runtime containers run as non-root users.
-- `.dockerignore` prevents local dependencies, Git metadata and environment files entering build context.
-- Docker layer caching keeps package installation separate from frequently changing source code.
+**Sample shipments**
 
-Measure actual image sizes after building:
+![Shipments](screenshot/shipfast.png)
 
-```powershell
-docker images
-docker image inspect shipfast-backend:local --format "{{.Size}}"
-docker image inspect shipfast-frontend:local --format "{{.Size}}"
-```
+**Data survives restart**
 
-For a fair before/after comparison, build a deliberately simple single-stage baseline separately, record its size, then compare it with the multi-stage runtime image. Do not report example sizes as measurements; image size depends on platform, base-image updates and dependencies.
+![Persistent data](screenshot/Shipment_records_after_restarting_containers.png)
 
-### Q1.1 – Why multi-stage builds?
+**Volume removed**
 
-Multi-stage builds keep compilers, package managers' caches and development dependencies in intermediate stages rather than shipping them in the runtime image. In this project, Vite, Node build dependencies and the frontend source are not included in the final Nginx image. The backend runtime copies only its production dependencies and server source. Record your measured single-stage and multi-stage sizes here: **Backend: [before] → [after]; Frontend: [before] → [after].**
+![Volume removal](screenshot/Empty_database.png)
 
-## 3. Task 2 – Compose and data
+**Empty database**
 
-- PostgreSQL has no published host port.
-- The database is on an internal-only Docker network.
-- Backend joins the app and data networks; frontend joins only app.
-- PostgreSQL uses the named `postgres_data` volume.
-- Backend waits for the database `service_healthy` condition.
-- All three services define health checks.
-- Compose reads secrets from the ignored local `.env` file.
+![Empty database](screenshot/Empty_database.png)
 
-### Q2.1 – `down -v`
+## Task 3 — CI pipeline: Build & Ship
+The workflow `.github/workflows/ci.yml` runs on pushes to main, builds both images using Docker Buildx and publishes full commit SHA tags and OCI revision labels. GitHub Actions secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` authenticate the registry login. Never print credentials. Keep the combined starter CI/CD workflow disabled until Task 4 is configured.
 
-`docker compose down -v` removes the named PostgreSQL volume, so the shipment rows are deleted. A subsequent `up` creates a fresh empty database. In production this is destructive and must not be part of normal deployment; backups and tested restore procedures are essential.
-
-## 4. Task 3 – GitHub Actions CI
-
-Create Docker Hub repositories named `shipfast-backend` and `shipfast-frontend`. Create a Docker Hub access token (not your account password).
-
-In GitHub: **Repository → Settings → Secrets and variables → Actions → New repository secret**, add:
-
-- `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`
-
-Push this repository to GitHub's `main` branch. The workflow builds and pushes both images tagged with the full commit SHA and `latest`. BuildKit GitHub Actions cache is enabled for both images.
-
-### Q3.1 – Identify production commit
-
-On EC2, inspect the running image tag:
-
+### Question 3.1 — Identify the production Git commit
+Each image is tagged using `${{ github.sha }}`. On EC2, run:
 ```bash
+docker ps --format 'table {{.Names}}\t{{.Image}}'
 docker inspect shipfast-backend-1 --format '{{.Config.Image}}'
-docker inspect shipfast-frontend-1 --format '{{.Config.Image}}'
+docker inspect shipfast-backend-1 --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
+The SHA identifies the corresponding GitHub commit and supports troubleshooting and rollback. Commit tags should never be overwritten; digests offer stronger immutability.
 
-The tag is the Git commit SHA. Find the exact commit with:
 
-```bash
-git show --no-patch --oneline <commit-sha>
+### Question 3.2 — Pipeline optimization
+Docker BuildKit caching saves reusable layers in GitHub Actions cache storage. Separate scopes are used for backend and frontend.
+
+Backend:
+```yaml
+cache-from: type=gha,scope=backend
+cache-to: type=gha,mode=max,scope=backend
 ```
-
-Alternatively, view the Docker Hub tag and compare it with the GitHub Actions run for that commit.
-
-### Q3.2 – Faster pipeline
-
-BuildKit layer caching is configured with `cache-from` and `cache-to` using GitHub Actions cache. Record the first cold run duration and a later warm-cache run duration from the Actions run summary. Use actual measured times in your report.
-
-## 5. Task 4 – CD on EC2
-
-### EC2 preparation
-
-Use a supported Ubuntu LTS EC2 instance. Configure its security group to allow:
-- TCP 22 from your own public IP only.
-- TCP 80 from the internet.
-- Do not open PostgreSQL 5432 or backend 3000.
-
-Install Docker Engine and the Compose plugin using Docker's official Ubuntu installation instructions. Create a deployment user with Docker permissions and SSH access. Restrict the private SSH key and do not commit it.
-
-### Prepare the server
-
-Create `/opt/shipfast`, copy `docker-compose.yml` and `scripts/deploy.sh` there, and make the script executable:
-
-```bash
-sudo mkdir -p /opt/shipfast/scripts
-sudo chown -R "$USER":"$USER" /opt/shipfast
-chmod +x /opt/shipfast/scripts/deploy.sh
+Frontend:
+```yaml
+cache-from: type=gha,scope=frontend
+cache-to: type=gha,mode=max,scope=frontend
 ```
+Measure a source-only change without caching, populate the cache, then measure a comparable source-only change with a warm cache. Verify CACHED messages in the logs.
 
-Create `/opt/shipfast/.env` on EC2 with these values (use a unique strong password; do not put it in Git):
+| Measurement | Actual duration |
+|---|---:|
+| Before optimization | TODO |
+| Cache population run | TODO |
+| After optimization (warm cache) | TODO |
+| Time saved | TODO |
+| Percentage reduction | TODO |
 
-```dotenv
-POSTGRES_DB=shipfast
-POSTGRES_USER=shipfast
-POSTGRES_PASSWORD=REPLACE_WITH_LONG_RANDOM_SECRET
-BACKEND_IMAGE=YOUR_DOCKERHUB_USERNAME/shipfast-backend
-FRONTEND_IMAGE=YOUR_DOCKERHUB_USERNAME/shipfast-frontend
-IMAGE_TAG=initial
-```
+Time saved = before − after. Percentage reduction = (before − after) / before × 100. Use seconds for both durations. Report actual results even if caching does not improve total time.
 
-Authenticate the EC2 deployment user to Docker Hub once using `docker login` and a Docker Hub access token. Prefer a read-only token. Do not put the token in shell history or the repository.
+### Evidence — Task 3
+**Successful CI pipeline**
 
-Add GitHub Actions secrets:
+![CI success](screenshot/CI_Green.png)
 
-- `EC2_HOST` – EC2 public DNS name or IP
-- `EC2_USER` – SSH deployment username
-- `EC2_SSH_PRIVATE_KEY` – private key text
-- `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`
+**Backend Docker Hub tags**
 
-The workflow uses SSH to run `scripts/deploy.sh`. It pulls images; it does not build on EC2. The script waits for health checks and restores the previous image tag if the new release does not become healthy.
+![Backend tags](screenshot/shipfast-backend.png)
 
-**Important first deployment:** Set `IMAGE_TAG` to an existing tag in Docker Hub before the first deploy, or deploy through workflow dispatch with a valid tag. Ensure the Compose file and script exist on EC2 before enabling CD. The SSH action assumes the deployment files are already installed on the server.
+**Frontend Docker Hub tags**
 
-### Q4.1 – Break and rollback test
+![Frontend tags](screenshot/shipfast-frontend.png)
 
-Use a test commit that causes the backend to fail startup. Verify that the CD step fails and that the deployment script restores the previous tag. Do this on a test instance first, not on a production service. Save screenshots of the failed workflow and the healthy restored containers.
+**Git commit SHA**
 
-To manually redeploy an earlier commit, use **Actions → ShipFast CI and CD → Run workflow**, and enter the old full SHA in `deploy_tag`. This workflow-dispatch path deploys an already-published image and does not rebuild it.
+![Commit SHA](screenshot/git-log.png)
 
-### Q4.2 – Build once, deploy the same image
+**Cache hits**
 
-Building once means the exact artifact tested in CI is the artifact deployed to EC2.  
-If the backend image tagged `a81bc92` passes CI, EC2 pulls that same tag.  
-Building on EC2 could produce a different image because dependencies or base images may have changed.  
-It also requires compilers and build tools on the production server.  
-Immutable commit tags make releases traceable and rollbacks repeatable.
+![Cache hits](screenshot/CI_Pipeline_Duration.png)
 
-## 6. Task 5 – VM vs container report
+## Task 4 — CD deployment 
+Planned: deploy only after CI succeeds, pull commit-tagged images on EC2, restart without building, verify application health through frontend and API, fail visibly if unhealthy and restore the previous working release. Review the starter deployment script before use, including rollback on Compose startup failure.
 
-Fill this section only after measuring your real VM and container deployment:
+### Question 4.1 — Intentional failure and rollback
+TODO: Record broken SHA, failed pipeline, production impact, previous working SHA, rollback commands and verified recovery. Test on a disposable deployment.
 
-| Measure | Previous VM deployment | Container deployment |
+### Question 4.2 — Build once, deploy the same image everywhere
+Building once ensures that the same image artifact produced by CI is deployed to EC2.  
+ShipFast images are identified by their Git commit SHA.  
+Building again on EC2 could resolve different dependency or base-image versions.  
+Pulling prebuilt images avoids requiring application build tools on the server.  
+Versioned artifacts make deployment and rollback more repeatable.
+
+### Evidence — Task 4 (pending)
+**Successful CI/CD**
+
+![CI/CD success](evidence/task4/cicd-success.png)
+
+**Application via EC2 public IP**
+
+![EC2 application](evidence/task4/ec2-application.png)
+
+**EC2 containers and image sizes**
+
+![Docker ps](evidence/task4/docker-ps.png)
+
+![Docker images](evidence/task4/docker-images.png)
+
+**Production commit identification**
+
+![Production commit](evidence/task4/production-commit.png)
+
+**Failed pipeline and recovery**
+
+![Failed pipeline](evidence/task4/failed-pipeline.png)
+
+![Rollback success](evidence/task4/rollback-success.png)
+
+## Task 5 — CTO reflection (pending; maximum one page)
+| Metric | Old VM | Container deployment |
 |---|---:|---:|
-| Deployment duration | [measure] | [measure] |
-| Idle memory usage | [measure] | [measure] |
-| CPU usage under same test | [measure] | [measure] |
-| Disk usage | [measure] | [measure] |
+| Deployment time | TODO | TODO |
+| Memory usage | TODO | TODO |
+| CPU under comparable load | TODO | TODO |
+| Disk usage | TODO | TODO |
 
-Commands to collect server data:
+Collect real measurements using timed deployments, `docker stats --no-stream`, `free -h` and `df -h`. If old VM measurements are unavailable, disclose this and measure a comparable baseline if possible.
 
-```bash
-date
-docker ps
-docker stats --no-stream
-free -h
-df -h
-uptime
-```
+TODO: Write the CTO report with measured results, remaining risks (single-instance failure, database loss, registry outages, deployment errors), and one next improvement (automated database backups with restore tests).
 
-### CTO summary (complete with your measurements)
+![Resource usage](evidence/task5/resource-usage.png)
 
-ShipFast has moved from a manually managed application deployment to an image-based container workflow. GitHub Actions builds versioned frontend and backend images, publishes them to Docker Hub, and deploys those same artifacts to EC2. Compose health checks, a private database network and a persistent volume improve service coordination and data handling. The measured deployment time changed from **[VM time]** to **[container time]**. The measured memory and disk figures are **[insert real values]**. Remaining risks include EC2 single-instance failure, database volume loss without backups, compromised registry/SSH credentials, and application bugs that pass basic health checks. With one more week, I would add automated database backups with restore tests, TLS via a reverse proxy, and a staging environment.
 
-## 7. Evidence checklist
 
-- [ ] Green CI/CD run in GitHub Actions
-- [ ] Failed intentional deployment run
-- [ ] Docker Hub backend and frontend commit tags
-- [ ] Application open using EC2 public IP
-- [ ] `docker ps` on EC2
-- [ ] `docker images` showing image sizes
-- [ ] Before/after image size measurements
-- [ ] Before/after pipeline duration measurements
-- [ ] EC2 resource measurements
-- [ ] README answers and architecture diagram
-- [ ] No secrets in Git, screenshots or recording
 
-## Security reminders
-
-Never commit `.env`, Docker Hub tokens, AWS private keys, or passwords. Rotate any credential accidentally exposed. Use least-privilege AWS security groups and Docker Hub read-only credentials on EC2. This sample is an educational starting point; before production, add TLS, backups, vulnerability scanning, pinned base-image digests, stronger deployment concurrency controls, and a staging environment.
