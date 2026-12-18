@@ -107,16 +107,19 @@ docker compose ps
 docker compose exec db psql -U shipfast -d shipfast -c "SELECT * FROM shipments;"
 ```
 
-### Question 2.1 — What happens with down -v?
-Create three sample shipments in a disposable local database. Run `docker compose down` followed by `docker compose up -d --wait` and verify records. Then run `docker compose down -v` followed by `docker compose up -d --wait` and verify again. Warning: the second test deletes database data.
+### Question 2.1 — What happens with `docker compose down -v`?
 
-| Test | Actual record count |
-|---|---:|
-| Before stopping | TODO |
-| After normal down/up | TODO |
-| After down -v/up | TODO |
+I tested database persistence in the ShipFast application by creating sample records in the database.
 
-Expected result: Normal down preserves the named volume. The -v flag removes the Compose-managed PostgreSQL volume, deleting its stored data. PostgreSQL initializes a fresh database on startup. In production this could destroy shipment and customer records. Normal deployments must preserve volumes, and backups with tested restores are essential.
+First, I executed `docker compose down` followed by `docker compose up -d`. The previously stored data remained available because Docker preserved the named database volume.
+
+Next, I executed `docker compose down -v` and started the application again. This time, the previously stored data was lost because the `-v` flag removed the database volume along with the containers and Compose-managed network.
+
+When the application restarted, Docker created a new database volume and initialized a fresh database.
+
+In production, executing this command could result in serious data loss, including customer information, shipment records and transaction history.
+
+Therefore, `docker compose down -v` should not be used during normal production deployments. Persistent volumes and regular database backups are essential to protect production data.
 
 ### Evidence — Task 2
 **Healthy services**
