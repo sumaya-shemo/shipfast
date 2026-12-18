@@ -7,7 +7,7 @@ document.querySelector("#app").innerHTML = `
   </header>
   <main>
     <section class="hero">
-      <p class="eyebrow">SHIPMENT CONTROL CENTER</p>
+      <p class="eyebrow">SHIPFAST CONTROL CENTER</p>
       <h1>Move every delivery<br/><em>forward.</em></h1>
       <p class="intro">Create shipments, track destinations, and keep your operation moving.</p>
       <div class="hero-stats">
